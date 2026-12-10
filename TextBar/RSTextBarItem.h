@@ -60,5 +60,6 @@ extern NSString *const kActionScript;
 -(BOOL)processFromImport;
 
 -(void)removeStatusBar;
+-(void)removeStatusBarWithCompletion:(void(^)(void))completion;
 
 @end

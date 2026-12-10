@@ -235,7 +235,15 @@ NSString *const kActionScript = @"Script";
     
     if ( self.isEnabled ) {
         NSStatusItem* statusItem = [self.context objectForKey:@"StatusItem"];
-        if ( nil == statusItem ) {
+
+        // Verify statusItem exists AND is still valid (has button)
+        // Button will be nil if item was removed from system status bar
+        if ( nil == statusItem || nil == statusItem.button ) {
+            // Clear stale reference if present
+            if ( nil != statusItem ) {
+                [self.context removeObjectForKey:@"StatusItem"];
+                NSLog(@"=== Detected stale StatusItem for: %@, recreating ===", self.name);
+            }
             [self createStatusBar];
             [self updateMenuBar];
         } else {
@@ -336,8 +344,11 @@ NSString *const kActionScript = @"Script";
     [self.context removeObjectForKey:@"StatusItemImage"];
     [self.context removeObjectForKey:@"StatusItemImageView"];
     [self.context removeObjectForKey:@"StatusItemWebView"];
-    
-    [statusItem setHighlightMode:YES];
+
+    // highlightMode is deprecated - button handles this automatically
+    NSLog(@"=== RSTextBarItem: Created status item for: %@ ===", self.name);
+    NSLog(@"  StatusItem: %@", statusItem);
+    NSLog(@"  Button: %@", statusItem.button);
     
     // Duplicates the Main Menu so that we can support additional per-item actions.
     if ( _appDelegate.showMenuOnAll ) {
@@ -415,33 +426,58 @@ NSString *const kActionScript = @"Script";
 }
 
 //-------------------------------------------------------------------------//
--(void)removeStatusBar {
+-(void)removeStatusBarWithCompletion:(void(^)(void))completion {
     if ( ![NSThread isMainThread] ) {
         NSLog(@"Not on MainThead: %s", __FUNCTION__);
     }
-    
+
     NSStatusItem* statusItem = [self.context objectForKey:@"StatusItem"];
-    if ( nil != statusItem ) {
+
+    if (nil != statusItem) {
+        NSLog(@"=== Removing status item for: %@ ===", self.name);
+
+        // Capture context keys to clear AFTER removal completes
         [[NSOperationQueue mainQueue] addOperationWithBlock: ^{
             [[NSStatusBar systemStatusBar] removeStatusItem:statusItem];
+
+            // CRITICAL: Context cleanup AFTER removal completes (not before!)
+            [self.context removeObjectForKey:@"StatusItem"];
+            [self.context removeObjectForKey:@"StatusItemImage"];
+            [self.context removeObjectForKey:@"StatusItemImageView"];
+            [self.context removeObjectForKey:@"StatusItemWebView"];
+            [self.context removeObjectForKey:@"StatusMenu"];
+
+            NSLog(@"=== Status item removed for: %@ ===", self.name);
+
+            if (completion) {
+                completion();
+            }
         }];
-        [self.context removeObjectForKey:@"StatusItem"];
-        [self.context removeObjectForKey:@"StatusItemImage"];
+    } else {
+        // No statusItem to remove, immediate completion
+        if (completion) {
+            completion();
+        }
     }
-    
+
+    // Timer cleanup (doesn't depend on NSStatusItem, safe to do immediately)
     NSTimer* timerItem = [self.context objectForKey:@"ScriptTimer"];
-    if ( nil != timerItem ) {
+    if (nil != timerItem) {
         [timerItem invalidate];
         [self.context removeObjectForKey:@"ScriptTimer"];
     }
-    
+
     if (nil != self.refreshSecondsOverride) {
         self.refreshSecondsOverride = nil;
     }
-    
     if (nil != self.actionScriptOverride) {
         self.actionScriptOverride = nil;
     }
+}
+
+// Keep old method for backward compatibility
+-(void)removeStatusBar {
+    [self removeStatusBarWithCompletion:nil];
 }
 
 //-------------------------------------------------------------------------//
@@ -663,7 +699,7 @@ NSString *const kActionScript = @"Script";
 //            newStatusItem.button.layer.backgroundColor = [NSColor greenColor].CGColor;
             
             [newStatusItem setMenu:statusItem.menu];
-            [newStatusItem setHighlightMode:YES];
+            // highlightMode deprecated - handled automatically by button
             statusItem.menu = nil;
             
             [self.context setObject:newStatusItem forKey:@"StatusItem"];
@@ -710,8 +746,15 @@ NSString *const kActionScript = @"Script";
         }
         
         NSString* imageNamed = 0 < self.imageNamedOverride ? self.imageNamedOverride : self.imageNamed;
+        NSAttributedString* text = [self getAttributedTextFromTextBarItem:self];
+
+        NSLog(@"=== updateMenuBar for: %@ ===", self.name);
+        NSLog(@"  Image: %@", imageNamed);
+        NSLog(@"  Text: '%@'", [text string]);
+        NSLog(@"  Text length: %lu", (unsigned long)[text length]);
+
         [self setStatusBarItem:statusItem forItem:self withImage:imageNamed];
-        [self setStatusBarItem:statusItem forItem:self withAttributedText:[self getAttributedTextFromTextBarItem:self]];
+        [self setStatusBarItem:statusItem forItem:self withAttributedText:text];
     }
     
     if ([self.viewType isEqualToString:@"HTML"] || [self.viewType isEqualToString:@"URL"]) {
@@ -1072,11 +1115,11 @@ NSString *const kActionScript = @"Script";
 //                imageView.image = image;
                 [self updateMenuBar];
             } else {
-                [statusItem setImage:image];
+                statusItem.button.image = image;
             }
-            
+
             // Force redraw the text - otherwise the text sometimes gets truncated.
-            [statusItem setAttributedTitle:statusItem.attributedTitle];
+            statusItem.button.attributedTitle = statusItem.button.attributedTitle;
         }];
     }
 }
@@ -1086,10 +1129,16 @@ NSString *const kActionScript = @"Script";
     if ( ![NSThread isMainThread] ) {
         NSLog(@"Not on MainThead: %s", __FUNCTION__);
     }
-    
-    if ( nil != attributedText ) {
-        [statusItem setAttributedTitle:attributedText];
-    }
+
+    // Set attributed text on main thread
+    [[NSOperationQueue mainQueue] addOperationWithBlock: ^{
+        RSWebView* webView = [self.context objectForKey:@"StatusItemWebView"];
+        if (nil != webView) {
+            [self updateMenuBar];
+        } else {
+            statusItem.button.attributedTitle = attributedText;
+        }
+    }];
 }
 
 //-------------------------------------------------------------------------//

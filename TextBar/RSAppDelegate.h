@@ -148,4 +148,6 @@
 -(SEL)itemRefreshSelector;
 -(SEL)refreshAllSelector;
 
+-(void)removeBarItemsWithCompletion:(void(^)(void))completion;
+
 @end

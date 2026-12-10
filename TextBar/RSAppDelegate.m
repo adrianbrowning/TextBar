@@ -255,20 +255,25 @@ static const NSTouchBarItemIdentifier kTextBarIdentifier = @"com.RichSomerfield.
     
     if ( nil == _statusItem ) {
         NSStatusBar *statusBar = [NSStatusBar systemStatusBar];
-        _statusItem = [statusBar statusItemWithLength:NSSquareStatusItemLength];
+        _statusItem = [statusBar statusItemWithLength:NSVariableStatusItemLength];
         
         [_statusItem setMenu:_statusMenu];
         [_statusMenu setDelegate:self];
         
         //CGFloat menuSize = [[NSStatusBar systemStatusBar] thickness] * 0.7;
         NSImage *menuImage = [NSImage imageNamed:@"TextBar32"];
-        
-        if ( self.options.darkMode ) {
-            //menuImage.template = YES;
-        }
-        
-        _statusItem.image = menuImage;
-        _statusItem.highlightMode = YES;
+
+        menuImage.template = YES;
+
+        _statusItem.button.image = menuImage;
+
+        // DEBUG: Add title to ensure visibility
+        _statusItem.button.title = @"TB";
+
+        NSLog(@"=== TextBar main icon created ===");
+        NSLog(@"StatusItem: %@", _statusItem);
+        NSLog(@"Button: %@", _statusItem.button);
+        NSLog(@"Button frame: %@", NSStringFromRect(_statusItem.button.frame));
     }
 }
 
@@ -697,25 +702,64 @@ static const NSTouchBarItemIdentifier kTextBarIdentifier = @"com.RichSomerfield.
 }
 
 //-------------------------------------------------------------------------//
+-(void)removeStatusBarItemsWithCompletion:(void(^)(void))completion {
+    if ( ![NSThread isMainThread] ) {
+        NSLog(@"Not on MainThead: %s", __FUNCTION__);
+    }
+
+    // Union of current and alt arrays to catch items added/removed during observer
+    NSSet *statusBarItems = [NSSet setWithArray:self.textBarItems];
+    NSMutableSet *statusBarItemsAlt = [NSMutableSet setWithArray:self.textBarItemsAlt];
+    [statusBarItemsAlt unionSet:statusBarItems];
+    NSArray *itemsArray = [statusBarItemsAlt allObjects];
+
+    if (itemsArray.count == 0) {
+        NSLog(@"=== No items to remove ===");
+        if (completion) {
+            completion();
+        }
+        return;
+    }
+
+    NSLog(@"=== Removing %lu status bar items ===", (unsigned long)itemsArray.count);
+
+    // Use dispatch_group to coordinate multiple async removals
+    dispatch_group_t removalGroup = dispatch_group_create();
+
+    for (RSTextBarItem* item in itemsArray) {
+        dispatch_group_enter(removalGroup);
+        [item removeStatusBarWithCompletion:^{
+            dispatch_group_leave(removalGroup);
+        }];
+    }
+
+    // Wait for all removals to complete, then call completion
+    dispatch_group_notify(removalGroup, dispatch_get_main_queue(), ^{
+        NSLog(@"=== All %lu status bar items removed ===", (unsigned long)itemsArray.count);
+        if (completion) {
+            completion();
+        }
+    });
+}
+
+// Wrapper for removeBarItems that coordinates status bar + touch bar
+-(void)removeBarItemsWithCompletion:(void(^)(void))completion {
+    [self removeStatusBarItemsWithCompletion:^{
+        [self removeTouchBarItems];
+        if (completion) {
+            completion();
+        }
+    }];
+}
+
+// Keep old methods for backward compatibility (calls new version with nil completion)
 -(void)removeBarItems {
-    [self removeStatusBarItems];
-    [self removeTouchBarItems];
+    [self removeBarItemsWithCompletion:nil];
 }
 
 //-------------------------------------------------------------------------//
 -(void)removeStatusBarItems {
-    if ( ![NSThread isMainThread] ) {
-        NSLog(@"Not on MainThead: %s", __FUNCTION__);
-    }
-    
-    // This works around the limitations of KVO not telling us which item has been removed
-    NSSet *statusBarItems = [NSSet setWithArray:self.textBarItems];
-    NSMutableSet *statusBarItemsAlt = [NSMutableSet setWithArray:self.textBarItemsAlt];
-    
-    [statusBarItemsAlt unionSet:statusBarItems];
-    for( RSTextBarItem* item in statusBarItemsAlt ) {
-        [item removeStatusBar];
-    }
+    [self removeStatusBarItemsWithCompletion:nil];
 }
 
 //-------------------------------------------------------------------------//
@@ -738,8 +782,12 @@ static const NSTouchBarItemIdentifier kTextBarIdentifier = @"com.RichSomerfield.
     BOOL requireMainMenuBar = YES;
     
     for( RSTextBarItem* item in [self.textBarItems reverseObjectEnumerator] ) {
+        NSLog(@"=== Processing item: %@ (enabled=%@, live=%@) ===",
+              item.name,
+              item.isEnabled ? @"YES" : @"NO",
+              item.isCloudEnabled ? @"YES" : @"NO");
         [item enable];
-        
+
         if ( item.isEnabled ) {
             requireMainMenuBar = NO;
         }
@@ -1137,26 +1185,39 @@ static const NSTouchBarItemIdentifier kTextBarIdentifier = @"com.RichSomerfield.
         __weak RSAppDelegate* weakSelf = self;
         [[NSOperationQueue mainQueue] addOperationWithBlock: ^{
             BOOL fullRefresh = NO;
-            
+
             [weakSelf writePreferences];
             if ( [weakSelf.textBarItems count] != [weakSelf.textBarItemsAlt count ]) {
                 fullRefresh = YES;
+                NSLog(@"=== Full refresh: item count changed (%lu vs %lu) ===",
+                      (unsigned long)[weakSelf.textBarItems count],
+                      (unsigned long)[weakSelf.textBarItemsAlt count]);
             } else if([keyPath hasPrefix:@"arrangedObjects.isEnabled"]) {
                 fullRefresh = YES;
+                NSLog(@"=== Full refresh: isEnabled changed ===");
             } else if([keyPath hasPrefix:@"arrangedObjects.script"]) {
+                NSLog(@"=== Refresh: script changed ===");
                 [weakSelf refreshTextBarItems];
             } else if([keyPath hasPrefix:@"arrangedObjects."]) {
+                NSLog(@"=== Display refresh: property changed (%@) ===", keyPath);
                 [weakSelf displayTextBarItems];
             } else if([keyPath hasPrefix:@"arrangedObjects"]) {
                 fullRefresh = YES;
+                NSLog(@"=== Full refresh: arrangedObjects changed ===");
             }
-            
+
             if ( fullRefresh ) {
-                [weakSelf removeBarItems];
-                [weakSelf addBarItems];
-                [weakSelf textBarItemsAltCopy];
+                NSLog(@"=== Executing full refresh: removing all items ===");
+
+                // Chain operations: remove completes before add starts
+                [weakSelf removeBarItemsWithCompletion:^{
+                    NSLog(@"=== Adding all items back ===");
+                    [weakSelf addBarItems];
+                    [weakSelf textBarItemsAltCopy];
+                    NSLog(@"=== Full refresh complete ===");
+                }];
             }
-            
+
             [weakSelf addObservers];
         }];
     }

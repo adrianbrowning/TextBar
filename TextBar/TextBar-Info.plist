@@ -28,7 +28,7 @@
 	<key>CFBundleIconFile</key>
 	<string>TextBar</string>
 	<key>CFBundleIdentifier</key>
-	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<string>com.gingacodemonkey.textbar</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
@@ -87,5 +87,7 @@
 	<array>
 		<dict/>
 	</array>
+	<key>LSUIElement</key>
+	<true/>
 </dict>
 </plist>
